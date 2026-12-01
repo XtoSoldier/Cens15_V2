@@ -37,6 +37,19 @@ namespace CENS15_V2.Controllers
             return Ok(await _service.GetAllAsync(includeDeleted, search, cursoId, anio));
         }
 
+        [HttpGet("validar-dni")]
+        [Authorize(Policy = ResponsibilityPolicies.AlumnosCrear)]
+        public async Task<IActionResult> ValidarDni([FromQuery] string? dni)
+        {
+            if (string.IsNullOrWhiteSpace(dni))
+                return BadRequest(new { message = "Ingres\u00e1 un DNI para validar." });
+            dni = dni.Trim();
+            var existe = await _service.DniExistsAsync(dni);
+            return Ok(new { dni, existe, message = existe
+                ? $"Ya existe un alumno registrado con DNI {dni}."
+                : $"El DNI {dni} no est\u00e1 registrado. Pod\u00e9s continuar con la inscripci\u00f3n." });
+        }
+
         [HttpGet("{id:int}")]
         [Authorize(Policy = ResponsibilityPolicies.AlumnosConsultar)]
         public async Task<IActionResult> GetById(int id)

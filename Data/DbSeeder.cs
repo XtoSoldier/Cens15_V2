@@ -107,7 +107,9 @@ namespace CENS15_V2.Data
                     {
                         Id = Guid.NewGuid(),
                         Name = responsibilityName,
-                        Description = $"Permite acceder al modulo {responsibilityName}."
+                        Description = responsibilityName == ResponsibilityPolicies.CalificacionesCalificarTodos
+                            ? "Permite consultar y cargar calificaciones de todos los cursos y materias sin asignacion docente."
+                            : $"Permite acceder al modulo {responsibilityName}."
                     });
                 }
             }

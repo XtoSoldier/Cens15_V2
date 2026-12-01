@@ -6,6 +6,7 @@ namespace CENS15_V2.Services.Interfaces
     {
         Task<IEnumerable<AlumnoDto>> GetAllAsync(bool includeDeleted = false, string? search = null, int? cursoId = null, int? anio = null);
         Task<AlumnoDto?> GetByIdAsync(int id);
+        Task<bool> DniExistsAsync(string dni);
         Task<AlumnoDto> CreateAsync(CreateAlumnoRequest request);
         Task<bool> UpdateAsync(int id, UpdateAlumnoRequest request);
         Task<AlumnoDeletionInfoDto?> GetDeletionInfoAsync(int id);

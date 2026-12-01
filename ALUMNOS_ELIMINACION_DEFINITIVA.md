@@ -76,8 +76,12 @@ El administrador debe retirar primero calificaciones, luego cursadas, luego
 inscripciones, y tambien los datos de perfil antes del alumno, con una herramienta
 autorizada. Actualmente no hay endpoints DELETE de calificaciones/cursadas para
 esta operacion. Este cambio no agrega rutas SQL ni CRUD masivo ni debilita permisos.
-El DELETE de inscripciones ahora devuelve 409 si tiene cursadas o calificaciones;
-permite limpiar una inscripcion sin hijos de un alumno con baja logica.
+El DELETE de inscripciones permite corregir un curso cargado por error: elimina
+la inscripcion y sus cursadas solo si ninguna tiene registros de calificaciones.
+Las cursadas creadas automaticamente al inscribir no bloquean por si solas.
+Si existe cualquier registro de calificacion, incluso sin nota numerica, devuelve
+409 sin borrar ninguna cursada ni la inscripcion. Las demas inscripciones y sus
+notas se conservan, y tambien se contemplan alumnos con baja logica.
 
 La UI muestra advertencia irreversible y el orden manual, incluidos los datos
 de perfil. Vaciar campos no equivale a eliminar las filas hijas.
@@ -88,11 +92,15 @@ En PostgreSQL, ambos borrados fisicos usan transaccion Serializable, bloquean la
 fila padre con FOR UPDATE antes de validar y ejecutan DELETE condicionado por
 NOT EXISTS de los hijos directos. Los inserts FK concurrentes necesitan KEY SHARE
 y esperan al bloqueo; no pueden introducir hijos entre validacion y borrado.
-ExecuteDelete afecta solo al padre, sin adjuntar ni eliminar un grafo EF. Los
-rechazos no modifican entidades tracked ni ejecutan SaveChanges.
+En la eliminacion definitiva del alumno, ExecuteDelete afecta solo al padre.
+Al eliminar una inscripcion sin notas, se bloquean tambien sus cursadas con
+FOR UPDATE antes de comprobar calificaciones; cada DELETE de cursada requiere
+NOT EXISTS de notas y ambos borrados se confirman en la misma transaccion.
+Una insercion concurrente de nota espera ese bloqueo y no se pierde por cascada.
+Los rechazos no modifican entidades tracked ni ejecutan SaveChanges.
 
-No se modifican esquema ni relaciones Cascade existentes: este flujo impide que
-se alcancen con hijos. Una referencia EF nueva fuera de las relaciones conocidas
+No se modifican esquema ni relaciones Cascade existentes: los hijos permitidos
+se eliminan explicitamente y nunca se borran calificaciones. Una referencia EF nueva fuera de las relaciones conocidas
 bloquea conservadoramente el borrado hasta revisar el codigo. Esto no detecta
 relaciones o triggers externos no representados en EF; el esquema desplegado debe
 corresponder al modelo. Otros proveedores relacionales fallan de forma cerrada.
@@ -108,6 +116,7 @@ borrados en la base de la aplicacion para verificarlo.
 ```powershell
 dotnet test Tests/CENS15_V2.Tests.csproj -c Release --no-restore --filter "FullyQualifiedName~AlumnoPermanentDeletionTests|FullyQualifiedName~AlumnoNullableTests"
 dotnet test Tests/CENS15_V2.Tests.csproj -c Release --no-build --no-restore --filter "FullyQualifiedName~PermanentDeletionUsesDisposablePostgresAndNeverCascadesConcurrentChildren" --environment CENS15_RUN_SNAPSHOT_POSTGRES_TESTS=true
+dotnet test Tests/CENS15_V2.Tests.csproj -c Release --no-build --no-restore --filter "FullyQualifiedName~EnrollmentDeletion" --environment CENS15_RUN_SNAPSHOT_POSTGRES_TESTS=true
 ```
 
 La prueba PostgreSQL reutiliza DisposableDatabase de CheckpointPostgresTests:

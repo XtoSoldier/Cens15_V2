@@ -37,6 +37,45 @@ public sealed class AlumnoSearchTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ValidateDniUsesExactMatchIncludesDeletedAndReturnsNoPersonalData(bool deleted)
+    {
+        using var db = Db();
+        db.Alumnos.Add(new Alumno { Nombres = "Privado", Apellidos = "Prueba", NumeroDocumento = "12345678", Eliminado = deleted });
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        var service = new AlumnoService(db, Mapper());
+        Assert.True(await service.DniExistsAsync(" 12345678 "));
+        Assert.False(await service.DniExistsAsync("1234567"));
+        Assert.False(await service.DniExistsAsync("12345679"));
+        var controller = new AlumnosController(service);
+        foreach (var dni in new[] { " 12345678 ", "12345679" })
+        {
+            var response = Assert.IsType<OkObjectResult>(await controller.ValidarDni(dni));
+            var json = System.Text.Json.JsonSerializer.SerializeToElement(response.Value);
+            Assert.Equal(dni.Trim(), json.GetProperty("dni").GetString());
+            Assert.Equal(dni.Trim() == "12345678", json.GetProperty("existe").GetBoolean());
+            Assert.Contains(dni.Trim(), json.GetProperty("message").GetString());
+            Assert.Equal(3, json.EnumerateObject().Count());
+        }
+        Assert.Empty(db.ChangeTracker.Entries());
+        Assert.Equal(ResponsibilityPolicies.AlumnosCrear, Assert.Single(typeof(AlumnosController)
+            .GetMethod(nameof(AlumnosController.ValidarDni))!.GetCustomAttributes(typeof(AuthorizeAttribute), true)
+            .Cast<AuthorizeAttribute>()).Policy);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("   ")]
+    public async Task ValidateDniRejectsMissingValue(string? dni)
+    {
+        using var db = Db();
+        Assert.IsType<BadRequestObjectResult>(await new AlumnosController(new AlumnoService(db, Mapper())).ValidarDni(dni));
+    }
+
+    [Theory]
     [InlineData("")]
     [InlineData("   ")]
     [InlineData("j")]
@@ -85,6 +124,21 @@ public sealed class AlumnoSearchTests
         Assert.Equal(new[] { 1, 2, 3, 5 }, (await service.GetAllAsync()).Select(a => a.Id).OrderBy(id => id));
         Assert.Equal(5, (await service.GetAllAsync(includeDeleted: true)).Count());
         Assert.Equal(new[] { 1, 4 }, (await service.GetAllAsync(true, "juan perez")).Select(a => a.Id).OrderBy(id => id));
+    }
+
+    [Fact]
+    public async Task StudentsAreAlphabeticalBySurnameThenNameRegardlessOfInsertionOrder()
+    {
+        using var db = Db();
+        db.Alumnos.AddRange(
+            new Alumno { Id = 1, Apellidos = "Perez", Nombres = "Zoila" },
+            new Alumno { Id = 2, Apellidos = "Zapata", Nombres = "Ana" },
+            new Alumno { Id = 3, Apellidos = "\u00c1lvarez", Nombres = "Bruno" },
+            new Alumno { Id = 4, Apellidos = "perez", Nombres = "Ana" });
+        await db.SaveChangesAsync();
+        var service = new AlumnoService(db, Mapper());
+        Assert.Equal(new[] { 3, 4, 1, 2 }, (await service.GetAllAsync()).Select(a => a.Id));
+        Assert.Equal(new[] { 4, 1 }, (await service.GetAllAsync(search: "perez")).Select(a => a.Id));
     }
 
     [Theory]

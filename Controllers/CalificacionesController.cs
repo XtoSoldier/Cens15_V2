@@ -85,7 +85,7 @@ namespace CENS15_V2.Controllers
         private async Task<bool> CanCalificarAsync(int cursadaMateriaId)
         {
             if (!ResponsibilityPolicies.TryGetUserId(User, out var userId)) return false;
-            if (ResponsibilityPolicies.IsSuperAdmin(User)) return true;
+            if (ResponsibilityPolicies.CanCalificarTodos(User)) return true;
             if (ResponsibilityPolicies.IsPreceptor(User)) return false;
             return await _service.CanUserCalificarCursadaAsync(userId, cursadaMateriaId);
         }

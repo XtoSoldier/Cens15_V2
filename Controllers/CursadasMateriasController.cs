@@ -69,13 +69,17 @@ namespace CENS15_V2.Controllers
         [Authorize(Policy = ResponsibilityPolicies.CalificacionesCrear)]
         public async Task<IActionResult> EnsureParaCalificar(CreateCursadaMateriaRequest request, [FromServices] AppDbContext db)
         {
-            if (!ResponsibilityPolicies.TryGetUserId(User, out var userId) || ResponsibilityPolicies.IsPreceptor(User))
+            var globalGrading = ResponsibilityPolicies.CanCalificarTodos(User);
+            if (!ResponsibilityPolicies.TryGetUserId(User, out var userId)
+                || (ResponsibilityPolicies.IsPreceptor(User) && !globalGrading))
+                return Forbid();
+            if (!ResponsibilityPolicies.IsSuperAdmin(User) && !await db.Users.AnyAsync(u => u.Id == userId && u.Status))
                 return Forbid();
             var materia = await db.Materias.AsNoTracking().SingleOrDefaultAsync(m => m.Id == request.MateriaId);
             var inscripcion = await db.Inscripciones.AsNoTracking().SingleOrDefaultAsync(i => i.Id == request.InscripcionId);
             if (materia == null || inscripcion == null) return NotFound();
             if (materia.CursoId != inscripcion.CursoId) return Forbid();
-            if (!ResponsibilityPolicies.IsSuperAdmin(User) &&
+            if (!globalGrading &&
                 (!ResponsibilityPolicies.IsDocente(User) || !await db.Users.AnyAsync(u => u.Id == userId && u.Status)
                 || !await db.MateriaDocentes.AnyAsync(md => md.MateriaId == materia.Id && md.Activo && md.Docente.UserId == userId)))
                 return Forbid();

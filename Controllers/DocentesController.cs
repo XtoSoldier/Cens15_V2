@@ -120,9 +120,28 @@ namespace CENS15_V2.Controllers
         [Authorize(Policy = ResponsibilityPolicies.CalificacionesConsultar)]
         public async Task<IActionResult> GetMateriasParaCalificar()
         {
-            if (!ResponsibilityPolicies.TryGetUserId(User, out _) || !ResponsibilityPolicies.IsSuperAdmin(User))
+            if (!ResponsibilityPolicies.CanCalificarTodos(User))
                 return Forbid();
             return Ok(await _service.GetMateriasParaCalificarAsync());
+        }
+
+        [HttpGet("planillas-para-calificar")]
+        [Authorize(Policy = ResponsibilityPolicies.CalificacionesConsultar)]
+        public async Task<IActionResult> GetPlanillasParaCalificar()
+        {
+            if (!ResponsibilityPolicies.TryGetUserId(User, out var userId)) return Unauthorized();
+            if (ResponsibilityPolicies.CanCalificarTodos(User))
+                return Ok(new { alcance = "todos", nombre = ResponsibilityPolicies.IsSuperAdmin(User)
+                    ? "SuperAdmin" : User.Identity?.Name ?? "Calificacion global",
+                    materias = await _service.GetMateriasParaCalificarAsync() });
+            if (ResponsibilityPolicies.IsPreceptor(User))
+                return StatusCode(403, new { message = "Tu perfil permite consultar calificaciones en los datos del alumno, pero no modificarlas." });
+
+            var docente = await _service.GetByUserIdAsync(userId);
+            if (docente == null)
+                return NotFound(new { message = "El usuario no est\u00e1 vinculado a ning\u00fan docente" });
+            return Ok(new { alcance = "docente", nombre = $"{docente.Apellidos}, {docente.Nombres}",
+                materias = await _service.GetMateriasActivasConAlumnosByUserIdAsync(userId) });
         }
     }
 }

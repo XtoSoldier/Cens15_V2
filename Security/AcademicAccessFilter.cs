@@ -18,6 +18,17 @@ public sealed class AcademicAccessFilter(AppDbContext db) : IAsyncActionFilter
             context.Result = new ForbidResult();
             return;
         }
+        if (ResponsibilityPolicies.CanCalificarTodos(user)
+            && context.Controller is DocentesController or CalificacionesController)
+        {
+            if (!ResponsibilityPolicies.IsSuperAdmin(user) && !await db.Users.AnyAsync(u => u.Id == userId && u.Status))
+            {
+                context.Result = new ForbidResult();
+                return;
+            }
+            await next();
+            return;
+        }
         if (ResponsibilityPolicies.IsDocente(user))
         {
             if (!await db.Users.AnyAsync(u => u.Id == userId && u.Status))

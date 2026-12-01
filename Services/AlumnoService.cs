@@ -48,8 +48,13 @@ namespace CENS15_V2.Services
             }
 
             var alumnos = await query.ToListAsync();
-            return _mapper.Map<IEnumerable<AlumnoDto>>(alumnos);
+            var comparer = StringComparer.Create(CultureInfo.GetCultureInfo("es"), ignoreCase: true);
+            return _mapper.Map<IEnumerable<AlumnoDto>>(alumnos.OrderBy(a => a.Apellidos, comparer)
+                .ThenBy(a => a.Nombres, comparer).ThenBy(a => a.Id));
         }
+
+        public Task<bool> DniExistsAsync(string dni) => _context.Alumnos.IgnoreQueryFilters()
+            .AnyAsync(a => a.NumeroDocumento == dni.Trim());
 
         public async Task<AlumnoDto?> GetByIdAsync(int id)
         {

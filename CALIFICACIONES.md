@@ -1,5 +1,15 @@
 # Calificaciones: Ausente y Sin Calificar
 
+## Calificar Todos Los Cursos
+
+El permiso explicito `Calificaciones.CalificarTodos` permite consultar las planillas y crear o editar notas de cualquier materia y curso, sin tener un perfil docente vinculado ni materias asignadas. Se asigna al rol desde el panel de administracion. SuperAdmin conserva este acceso sin necesitar el permiso.
+
+Incluye las autorizaciones de consulta, creacion y edicion de calificaciones y la preparacion de una cursada al guardar una nota, pero no permite administrar docentes ni inscripciones. Los usuarios sin este permiso conservan su alcance habitual; un Preceptor solo deja de ser de lectura para calificaciones si recibe este permiso explicito. Los permisos generales `Calificaciones`, `Calificaciones.Crear` o `Calificaciones.Editar` no habilitan la planilla global.
+
+La migracion de datos `20261124120000_AddCalificarTodosPermission` registra el permiso si no existe, sin cambiar tablas, notas ni asignaciones de roles. No fue aplicada a la base real. El seeder de catalogos tambien lo registra y mantiene la regla existente de otorgar el catalogo completo al rol Admin. Luego de asignarlo, cerrar e iniciar sesion para recibir el permiso en el token.
+
+En la app web, el selector enfoca el campo "Nota por teclado" al abrirse. Escribir `1` a `10`, `A` (Ausente) o `S` (Sin Calificar) remarca la opcion sin guardar; Enter o "Confirmar nota" confirma la seleccion. Retroceso permite corregirla. No hay guardado automatico ni temporizadores. Las columnas anual y final, cuando admiten carga manual, solo aceptan numeros. Tocar una opcion conserva la seleccion directa y el teclado no modifica notas fuera del selector.
+
 - `A` (Ausente) cuenta como cero y se guarda con condicion `Ausente`.
 - `S/C` (Sin Calificar, por falta de docente) no promedia y se guarda con condicion `SinCalificar` y valor nulo.
 - Un casillero vacio sigue pendiente: valor nulo y condicion `Numerica`. No equivale a S/C.

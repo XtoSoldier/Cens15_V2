@@ -250,12 +250,20 @@ namespace CENS15_V2.Services
                     if (locked.Count == 0) return false;
                 }
                 if (!await _context.Inscripciones.IgnoreQueryFilters().AnyAsync(i => i.Id == id)) return false;
-                if (!PermanentDeletionGuard.HasKnownReferences(_context) ||
-                    await _context.CursadasMaterias.IgnoreQueryFilters().AnyAsync(c => c.InscripcionId == id) ||
-                    await _context.Calificaciones.IgnoreQueryFilters().AnyAsync(c => c.CursadaMateria.InscripcionId == id))
+                if (!PermanentDeletionGuard.HasKnownReferences(_context))
                     throw new DeletionConflictException();
+                // Lock children too: a concurrent grade must never be removed by cascading deletion.
+                var cursadas = relational
+                    ? await _context.CursadasMaterias.FromSqlInterpolated($"SELECT * FROM \"CursadasMaterias\" WHERE \"InscripcionId\" = {id} FOR UPDATE")
+                        .IgnoreQueryFilters().AsNoTracking().ToListAsync()
+                    : await _context.CursadasMaterias.IgnoreQueryFilters().Where(c => c.InscripcionId == id).ToListAsync();
+                if (await _context.Calificaciones.IgnoreQueryFilters().AnyAsync(c => c.CursadaMateria.InscripcionId == id))
+                    throw new DeletionConflictException("No se puede eliminar esta inscripcion porque tiene calificaciones registradas. No se elimino ningun dato.");
                 if (relational)
                 {
+                    var removed = await _context.CursadasMaterias.IgnoreQueryFilters().Where(c => c.InscripcionId == id &&
+                        !_context.Calificaciones.IgnoreQueryFilters().Any(n => n.CursadaMateriaId == c.Id)).ExecuteDeleteAsync();
+                    if (removed != cursadas.Count) throw new DeletionConflictException();
                     var deleted = await _context.Inscripciones.IgnoreQueryFilters().Where(i => i.Id == id &&
                         !_context.CursadasMaterias.IgnoreQueryFilters().Any(c => c.InscripcionId == i.Id)).ExecuteDeleteAsync();
                     if (deleted != 1) throw new DeletionConflictException();
@@ -264,6 +272,7 @@ namespace CENS15_V2.Services
                 else
                 {
                     var inscripcion = await _context.Inscripciones.IgnoreQueryFilters().SingleAsync(i => i.Id == id);
+                    _context.CursadasMaterias.RemoveRange(cursadas);
                     _context.Inscripciones.Remove(inscripcion);
                     await _context.SaveChangesAsync();
                 }
@@ -271,7 +280,7 @@ namespace CENS15_V2.Services
             }
             catch (Exception ex) when (PermanentDeletionGuard.IsConflict(ex))
             {
-                throw new DeletionConflictException();
+                throw new DeletionConflictException("No se pudo eliminar la inscripcion por dependencias o cambios concurrentes. Actualiza el historial y vuelve a intentar. No se elimino ningun dato.");
             }
         }
 

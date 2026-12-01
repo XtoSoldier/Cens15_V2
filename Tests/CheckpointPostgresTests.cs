@@ -303,7 +303,7 @@ public sealed class CheckpointPostgresTests
         Assert.Equal(0L, await check.ExecuteScalarAsync());
     }
 
-    private sealed class PauseAfterDeletionLock : Microsoft.EntityFrameworkCore.Diagnostics.DbCommandInterceptor
+    private sealed class PauseAfterDeletionLock(string? table = null) : Microsoft.EntityFrameworkCore.Diagnostics.DbCommandInterceptor
     {
         public TaskCompletionSource Locked { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource Resume { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -312,7 +312,8 @@ public sealed class CheckpointPostgresTests
             Microsoft.EntityFrameworkCore.Diagnostics.CommandExecutedEventData eventData, System.Data.Common.DbDataReader result,
             CancellationToken cancellationToken = default)
         {
-            if (command.CommandText.Contains("FOR UPDATE", StringComparison.Ordinal)) locked = true;
+            if (command.CommandText.Contains("FOR UPDATE", StringComparison.Ordinal)
+                && (table == null || command.CommandText.Contains(table, StringComparison.Ordinal))) locked = true;
             return ValueTask.FromResult(result);
         }
         public override async ValueTask<Microsoft.EntityFrameworkCore.Diagnostics.InterceptionResult<System.Data.Common.DbDataReader>> ReaderExecutingAsync(
@@ -327,6 +328,72 @@ public sealed class CheckpointPostgresTests
             }
             return result;
         }
+    }
+
+    [SnapshotPostgresFact]
+    public async Task EnrollmentDeletionRemovesOnlyUngradedAttendancesInDisposablePostgres()
+    {
+        await using var f = await DisposableDatabase.CreateAsync();
+        var mapper = new MapperConfiguration(c => c.AddProfile<AutoMapperProfile>()).CreateMapper();
+        var original = await f.Db.Inscripciones.IgnoreQueryFilters().AsNoTracking().SingleAsync();
+        var originalGradeId = await f.Db.Calificaciones.IgnoreQueryFilters().Select(c => c.Id).SingleAsync();
+        var protectedEnrollment = new Inscripcion { AlumnoId = original.AlumnoId, CursoId = original.CursoId,
+            Anio = 2025, FechaInscripcion = DateTime.UtcNow };
+        var protectedGrade = new Calificacion { C1Promedio = 8, MateriaNombre = "Protegida",
+            CursadaMateria = new CursadaMateria { Inscripcion = protectedEnrollment,
+                MateriaId = await f.Db.Materias.Select(m => m.Id).SingleAsync(), MateriaNombre = "Protegida" } };
+        f.Db.Calificaciones.Add(protectedGrade);
+        await f.Db.SaveChangesAsync();
+        await using (var blocked = f.NewContext())
+            await Assert.ThrowsAsync<DeletionConflictException>(() => new InscripcionService(blocked, mapper).DeleteAsync(original.Id));
+        await f.Db.Calificaciones.IgnoreQueryFilters().Where(c => c.Id == originalGradeId).ExecuteDeleteAsync();
+        await using (var deleting = f.NewContext())
+            Assert.True(await new InscripcionService(deleting, mapper).DeleteAsync(original.Id));
+        await using var check = f.NewContext();
+        Assert.False(await check.Inscripciones.IgnoreQueryFilters().AnyAsync(i => i.Id == original.Id));
+        Assert.False(await check.CursadasMaterias.IgnoreQueryFilters().AnyAsync(c => c.InscripcionId == original.Id));
+        Assert.Equal(protectedEnrollment.Id, (await check.Inscripciones.IgnoreQueryFilters().SingleAsync()).Id);
+        Assert.Equal(protectedGrade.Id, (await check.Calificaciones.IgnoreQueryFilters().SingleAsync()).Id);
+        Assert.True(await check.Alumnos.IgnoreQueryFilters().AnyAsync(a => a.Id == original.AlumnoId));
+    }
+
+    [SnapshotPostgresFact]
+    public async Task EnrollmentDeletionNeverCascadesConcurrentGradesInDisposablePostgres()
+    {
+        await using var f = await DisposableDatabase.CreateAsync();
+        var mapper = new MapperConfiguration(c => c.AddProfile<AutoMapperProfile>()).CreateMapper();
+        await f.Db.Calificaciones.IgnoreQueryFilters().ExecuteDeleteAsync();
+        var attendance = await f.Db.CursadasMaterias.IgnoreQueryFilters().AsNoTracking().SingleAsync();
+        var pause = new PauseAfterDeletionLock("\"CursadasMaterias\"");
+        await using var deleting = f.NewContext(pause);
+        await using var inserting = f.NewContext();
+        await inserting.Database.OpenConnectionAsync();
+        var pid = ((NpgsqlConnection)inserting.Database.GetDbConnection()).ProcessID;
+        inserting.Calificaciones.Add(new Calificacion { CursadaMateriaId = attendance.Id,
+            MateriaNombre = "Concurrente", C1Promedio = 8 });
+        var deletion = new InscripcionService(deleting, mapper).DeleteAsync(attendance.InscripcionId);
+        Task<int>? insertion = null;
+        try
+        {
+            await pause.Locked.Task.WaitAsync(TimeSpan.FromSeconds(15));
+            insertion = inserting.SaveChangesAsync();
+            await using var observer = f.NewContext();
+            var waiting = false;
+            for (var attempt = 0; attempt < 100 && !waiting; attempt++)
+            {
+                waiting = await observer.Database.SqlQuery<int>($"SELECT count(*)::int AS \"Value\" FROM pg_stat_activity WHERE pid = {pid} AND wait_event_type = 'Lock'").SingleAsync() == 1;
+                if (!waiting) await Task.Delay(50);
+            }
+            Assert.True(waiting, "Grade FK insert must block on the attendance FOR UPDATE lock.");
+        }
+        finally { pause.Resume.TrySetResult(); }
+        Assert.True(await deletion);
+        var error = await Assert.ThrowsAsync<DbUpdateException>(() => insertion!);
+        Assert.Equal("23503", Assert.IsType<PostgresException>(error.InnerException).SqlState);
+        await using var check = f.NewContext();
+        Assert.False(await check.Inscripciones.IgnoreQueryFilters().AnyAsync(i => i.Id == attendance.InscripcionId));
+        Assert.Empty(await check.Calificaciones.IgnoreQueryFilters().ToListAsync());
+        Assert.Single(await check.Alumnos.IgnoreQueryFilters().ToListAsync());
     }
 
     [SnapshotPostgresFact]

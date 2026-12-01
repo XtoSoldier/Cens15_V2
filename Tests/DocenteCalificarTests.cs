@@ -1,5 +1,6 @@
 using System.Reflection;
 using System.Security.Claims;
+using System.Text.Json;
 using AutoMapper;
 using CENS15_V2.Controllers;
 using CENS15_V2.Data;
@@ -163,6 +164,50 @@ public sealed class DocenteCalificarTests
         db.MateriaDocentes.Add(new MateriaDocente { Docente = teacher, Materia = own.Materia, Activo = true });
         await db.SaveChangesAsync();
         return (user, teacher, own, foreign);
+    }
+
+    [Theory]
+    [InlineData("SuperAdmin", false)]
+    [InlineData("superAdmin", true)]
+    [InlineData("Super Admin", false)]
+    [InlineData(" Super Admin ", true)]
+    public async Task SharedSheetEndpointGivesSuperAdminAllSubjectsWithoutRequiringTeacherLink(string role, bool linked)
+    {
+        using var db = Database();
+        var data = await Seed(db);
+        var id = linked ? data.User.Id : Guid.NewGuid();
+        var principal = new ClaimsPrincipal(new ClaimsIdentity([
+            new Claim(ClaimTypes.NameIdentifier, id.ToString()), new Claim(ClaimTypes.Role, role)], "test"));
+        Assert.True(ResponsibilityPolicies.HasResponsibility(principal, ResponsibilityPolicies.CalificacionesConsultar));
+        Assert.True(ResponsibilityPolicies.HasResponsibility(principal, ResponsibilityPolicies.CalificacionesEditar));
+        var controller = new DocentesController(new DocenteService(db, Mapper()));
+        SignIn(controller, principal);
+        var response = Assert.IsType<OkObjectResult>(await controller.GetPlanillasParaCalificar());
+        var json = JsonSerializer.SerializeToElement(response.Value, new JsonSerializerOptions(JsonSerializerDefaults.Web));
+        Assert.Equal("todos", json.GetProperty("alcance").GetString());
+        Assert.Equal(2, json.GetProperty("materias").GetArrayLength());
+        Assert.Equal(new[] { data.Own.MateriaId, data.Foreign.MateriaId }.OrderBy(x => x),
+            json.GetProperty("materias").EnumerateArray().Select(m => m.GetProperty("materiaId").GetInt32()).OrderBy(x => x));
+    }
+
+    [Fact]
+    public async Task SharedSheetEndpointRestrictsTeacherAndRejectsReadOnlyOrUnlinkedProfiles()
+    {
+        using var db = Database();
+        var data = await Seed(db);
+        var controller = new DocentesController(new DocenteService(db, Mapper()));
+        SignIn(controller, Principal(data.User.Id));
+        var response = Assert.IsType<OkObjectResult>(await controller.GetPlanillasParaCalificar());
+        var json = JsonSerializer.SerializeToElement(response.Value, new JsonSerializerOptions(JsonSerializerDefaults.Web));
+        Assert.Equal("docente", json.GetProperty("alcance").GetString());
+        Assert.Equal(data.Own.MateriaId, Assert.Single(json.GetProperty("materias").EnumerateArray()).GetProperty("materiaId").GetInt32());
+        SignIn(controller, Principal(Guid.NewGuid()));
+        Assert.IsType<NotFoundObjectResult>(await controller.GetPlanillasParaCalificar());
+        SignIn(controller, new ClaimsPrincipal(new ClaimsIdentity([
+            new Claim(ClaimTypes.NameIdentifier, data.User.Id.ToString()), new Claim(ClaimTypes.Role, "Preceptor")], "test")));
+        Assert.Equal(403, Assert.IsType<ObjectResult>(await controller.GetPlanillasParaCalificar()).StatusCode);
+        SignIn(controller, new ClaimsPrincipal(new ClaimsIdentity()));
+        Assert.IsType<UnauthorizedResult>(await controller.GetPlanillasParaCalificar());
     }
 
     [Theory]
@@ -355,5 +400,138 @@ public sealed class DocenteCalificarTests
         SignIn(teachers, new ClaimsPrincipal(new ClaimsIdentity([new Claim("sub", data.User.Id.ToString()),
             new Claim(ClaimTypes.Role, "Admin"), new Claim(ResponsibilityPolicies.ClaimType, ResponsibilityPolicies.Calificaciones)], "test")));
         Assert.IsType<ForbidResult>(await teachers.GetMateriasParaCalificar());
+    }
+
+    [Fact]
+    public async Task TeacherAndGlobalSheetsOrderStudentsAlphabeticallyInSpanish()
+    {
+        using var db = Database();
+        var data = await Seed(db);
+        data.Own.Inscripcion.Alumno.Apellidos = "Zapata";
+        data.Own.Inscripcion.Alumno.Nombres = "Ana";
+        foreach (var (surname, name) in new[] { ("Perez", "Zoila"), ("\u00c1lvarez", "Bruno"), ("perez", "Ana") })
+            db.Inscripciones.Add(new Inscripcion { Anio = 2026, Curso = data.Own.Inscripcion.Curso,
+                Alumno = new Alumno { Apellidos = surname, Nombres = name } });
+        await db.SaveChangesAsync();
+        var service = new DocenteService(db, Mapper());
+        foreach (var global in new[] { false, true })
+        {
+            var sheets = global ? await service.GetMateriasParaCalificarAsync()
+                : await service.GetMateriasActivasConAlumnosByUserIdAsync(data.User.Id);
+            var sheet = Assert.Single(sheets, s => s.MateriaId == data.Own.MateriaId);
+            Assert.Equal(new[] { "\u00c1lvarez, Bruno", "perez, Ana", "Perez, Zoila", "Zapata, Ana" },
+                sheet.Alumnos.Select(a => a.AlumnoNombre));
+        }
+    }
+
+    [Theory]
+    [InlineData("Docente")]
+    [InlineData("Preceptor")]
+    [InlineData("Admin")]
+    [InlineData("Secretaria")]
+    public async Task ExplicitGlobalPermissionGradesEveryCourseWithoutTeacherLink(string role)
+    {
+        using var db = Database();
+        var data = await Seed(db);
+        var user = new User { Id = Guid.NewGuid(), Status = true, FirstName = "Global", LastName = "Prueba",
+            Role = new Role { Name = role } };
+        db.Users.Add(user);
+        await db.SaveChangesAsync();
+        var principal = new ClaimsPrincipal(new ClaimsIdentity([
+            new Claim("sub", user.Id.ToString()), new Claim(ClaimTypes.Role, role),
+            new Claim(ClaimTypes.Name, "Global Prueba"),
+            new Claim(ResponsibilityPolicies.ClaimType, ResponsibilityPolicies.CalificacionesCalificarTodos)], "test"));
+        foreach (var policy in new[] { ResponsibilityPolicies.CalificacionesCalificarTodos,
+            ResponsibilityPolicies.CalificacionesConsultar, ResponsibilityPolicies.CalificacionesCrear,
+            ResponsibilityPolicies.CalificacionesEditar })
+            Assert.True(ResponsibilityPolicies.HasResponsibility(principal, policy));
+        Assert.False(ResponsibilityPolicies.HasResponsibility(principal, ResponsibilityPolicies.DocentesEditar));
+        Assert.False(ResponsibilityPolicies.HasResponsibility(principal, ResponsibilityPolicies.CursadasMateriasCrear));
+        Assert.False(await db.Docentes.AnyAsync(d => d.UserId == user.Id));
+
+        var teachers = new DocentesController(new DocenteService(db, Mapper()));
+        SignIn(teachers, principal);
+        var response = await AcademicAccessTests.Filter(db, teachers, principal, "GET", new(),
+            _ => teachers.GetPlanillasParaCalificar());
+        var json = JsonSerializer.SerializeToElement(Assert.IsType<OkObjectResult>(response).Value,
+            new JsonSerializerOptions(JsonSerializerDefaults.Web));
+        Assert.Equal("todos", json.GetProperty("alcance").GetString());
+        Assert.Equal("Global Prueba", json.GetProperty("nombre").GetString());
+        Assert.Equal(2, json.GetProperty("materias").GetArrayLength());
+        var all = await AcademicAccessTests.Filter(db, teachers, principal, "GET", new(),
+            _ => teachers.GetMateriasParaCalificar());
+        Assert.Equal(2, Assert.IsAssignableFrom<IEnumerable<DocenteMateriaConAlumnosDto>>(
+            Assert.IsType<OkObjectResult>(all).Value).Count());
+
+        var grading = new CalificacionesController(new CalificacionService(db, Mapper()));
+        SignIn(grading, principal);
+        foreach (var attendance in new[] { data.Own, data.Foreign })
+        {
+            var gradeId = attendance.Calificacion!.Id;
+            var update = await AcademicAccessTests.Filter(db, grading, principal, "PUT", new(),
+                _ => grading.Put(gradeId, new UpdateCalificacionRequest { CursadaMateriaId = attendance.Id, C1Promedio = 9 }));
+            Assert.IsType<NoContentResult>(update);
+            var read = await AcademicAccessTests.Filter(db, grading, principal, "GET", new() { ["id"] = gradeId },
+                _ => grading.GetById(gradeId));
+            Assert.IsType<OkObjectResult>(read);
+        }
+
+        var enrollment = new Inscripcion { Anio = 2026, Curso = data.Foreign.Inscripcion.Curso,
+            Alumno = new Alumno { Nombres = "Nuevo", Apellidos = "Alumno" } };
+        db.Inscripciones.Add(enrollment);
+        await db.SaveChangesAsync();
+        var cursadas = new CursadasMateriasController(new CursadaMateriaService(db, Mapper()));
+        SignIn(cursadas, principal);
+        Assert.IsType<ForbidResult>(await cursadas.EnsureParaCalificar(new CreateCursadaMateriaRequest {
+            InscripcionId = enrollment.Id, MateriaId = data.Own.MateriaId }, db));
+        var created = Assert.IsType<CursadaMateriaDto>(Assert.IsType<OkObjectResult>(await cursadas.EnsureParaCalificar(
+            new CreateCursadaMateriaRequest { InscripcionId = enrollment.Id, MateriaId = data.Foreign.MateriaId }, db)).Value);
+        var create = await AcademicAccessTests.Filter(db, grading, principal, "POST", new(),
+            _ => grading.Post(new CreateCalificacionRequest { CursadaMateriaId = created.Id, C1Promedio = 8 }));
+        Assert.IsType<CreatedAtActionResult>(create);
+
+        user.Status = false;
+        await db.SaveChangesAsync();
+        Assert.IsType<ForbidResult>(await AcademicAccessTests.Filter(db, teachers, principal, "GET", new(),
+            _ => teachers.GetPlanillasParaCalificar()));
+        Assert.IsType<ForbidResult>(await AcademicAccessTests.Filter(db, grading, principal, "POST", new(),
+            _ => grading.Post(new CreateCalificacionRequest { CursadaMateriaId = created.Id, C1Promedio = 7 })));
+        Assert.IsType<ForbidResult>(await cursadas.EnsureParaCalificar(new CreateCursadaMateriaRequest {
+            InscripcionId = enrollment.Id, MateriaId = data.Foreign.MateriaId }, db));
+    }
+
+    [Theory]
+    [InlineData(ResponsibilityPolicies.Calificaciones)]
+    [InlineData(ResponsibilityPolicies.CalificacionesConsultar)]
+    [InlineData(ResponsibilityPolicies.CalificacionesCrear)]
+    [InlineData(ResponsibilityPolicies.CalificacionesEditar)]
+    public void ExistingGrantsNeverImplicitlyEnableGlobalGrading(string grant)
+    {
+        var principal = Principal(Guid.NewGuid());
+        ((ClaimsIdentity)principal.Identity!).AddClaim(new Claim(ResponsibilityPolicies.ClaimType, grant));
+        Assert.False(ResponsibilityPolicies.CanCalificarTodos(principal));
+        Assert.False(ResponsibilityPolicies.HasResponsibility(principal, ResponsibilityPolicies.CalificacionesCalificarTodos));
+        var unauthenticated = new ClaimsPrincipal(new ClaimsIdentity([
+            new Claim("sub", Guid.NewGuid().ToString()),
+            new Claim(ResponsibilityPolicies.ClaimType, ResponsibilityPolicies.CalificacionesCalificarTodos)]));
+        Assert.False(ResponsibilityPolicies.CanCalificarTodos(unauthenticated));
+    }
+
+    [Fact]
+    public async Task CatalogCreatesGlobalPermissionOnceAndMigrationOnlyInsertsThePermission()
+    {
+        using var db = Database();
+        await DbSeeder.SeedCatalogsAsync(db);
+        await DbSeeder.SeedCatalogsAsync(db);
+        var permission = Assert.Single(await db.Responsibilities.Where(r =>
+            r.Name == ResponsibilityPolicies.CalificacionesCalificarTodos).ToListAsync());
+        Assert.Contains("sin asignacion docente", permission.Description);
+        var migration = new CENS15_V2.Migrations.AddCalificarTodosPermission();
+        var operation = Assert.IsType<Microsoft.EntityFrameworkCore.Migrations.Operations.SqlOperation>(
+            Assert.Single(migration.UpOperations));
+        Assert.Contains("WHERE NOT EXISTS", operation.Sql);
+        Assert.Contains(ResponsibilityPolicies.CalificacionesCalificarTodos, operation.Sql);
+        Assert.DoesNotContain("RoleResponsibilities", operation.Sql);
+        Assert.DoesNotContain("ALTER TABLE", operation.Sql);
     }
 }

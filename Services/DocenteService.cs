@@ -191,7 +191,9 @@ namespace CENS15_V2.Services
                             DisposicionEquivalencia = cal?.DisposicionEquivalencia,
                             DesdePase = cal?.DesdePase ?? false
                         };
-                    }).OrderBy(a => a.AlumnoNombre).ToList();
+                    }).OrderBy(a => a.AlumnoNombre, StringComparer.Create(
+                        System.Globalization.CultureInfo.GetCultureInfo("es"), ignoreCase: true))
+                        .ThenBy(a => a.AlumnoId).ToList();
 
                     result.Add(new DocenteMateriaConAlumnosDto
                     {

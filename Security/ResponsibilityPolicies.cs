@@ -12,7 +12,7 @@ namespace CENS15_V2.Security
             .Any(i => i.FindAll(i.RoleClaimType).Any(c =>
                 string.Equals(c.Value.Trim(), role, StringComparison.OrdinalIgnoreCase)));
 
-        public static bool IsSuperAdmin(ClaimsPrincipal user) => HasRole(user, "SuperAdmin");
+        public static bool IsSuperAdmin(ClaimsPrincipal user) => HasRole(user, "SuperAdmin") || HasRole(user, "Super Admin");
         public static bool IsPreceptor(ClaimsPrincipal user) => !IsSuperAdmin(user) && HasRole(user, "Preceptor");
         public static bool IsDocente(ClaimsPrincipal user) => !IsSuperAdmin(user) && !IsPreceptor(user) && HasRole(user, "Docente");
 
@@ -84,6 +84,10 @@ namespace CENS15_V2.Security
         public const string CalificacionesConsultar = "Calificaciones.Consultar";
         public const string CalificacionesCrear = "Calificaciones.Crear";
         public const string CalificacionesEditar = "Calificaciones.Editar";
+        public const string CalificacionesCalificarTodos = "Calificaciones.CalificarTodos";
+
+        public static bool CanCalificarTodos(ClaimsPrincipal user) => TryGetUserId(user, out _)
+            && (IsSuperAdmin(user) || user.HasClaim(ClaimType, CalificacionesCalificarTodos));
 
         public const string DocentesConsultar = "Docentes.Consultar";
         public const string DocentesCrear = "Docentes.Crear";
@@ -209,12 +213,17 @@ namespace CENS15_V2.Security
             [ActividadLoginConsultar] = ActividadLogin
         };
 
-        public static readonly string[] All = Modules.Concat(GranularToModule.Keys).Append(AdminAccess).ToArray();
+        public static readonly string[] All = Modules.Concat(GranularToModule.Keys)
+            .Append(AdminAccess).Append(CalificacionesCalificarTodos).ToArray();
 
         public static bool HasResponsibility(ClaimsPrincipal user, string responsibility)
         {
             if (!TryGetUserId(user, out _)) return false;
             if (IsSuperAdmin(user)) return true;
+            // Global grading is an explicit grant, never inherited from the legacy module permission.
+            if (responsibility == CalificacionesCalificarTodos) return CanCalificarTodos(user);
+            if (responsibility is CalificacionesConsultar or CalificacionesCrear or CalificacionesEditar
+                && CanCalificarTodos(user)) return true;
             if (responsibility == AdminAccess)
                 return !IsPreceptor(user) && HasRole(user, "Admin");
             if (IsPreceptor(user))

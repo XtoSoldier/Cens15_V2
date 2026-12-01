@@ -82,7 +82,7 @@ public sealed class AlumnoPermanentDeletionTests
     [InlineData(true, false)]
     [InlineData(false, true)]
     [InlineData(true, true)]
-    public async Task AcademicDescendantsAreVisibleAndInscripcionCannotCascade(bool deleted, bool withGrade)
+    public async Task StudentDependenciesBlockButOnlyGradesBlockEnrollmentDeletion(bool deleted, bool withGrade)
     {
         using var db = Db();
         var alumno = new Alumno { Eliminado = deleted };
@@ -94,11 +94,16 @@ public sealed class AlumnoPermanentDeletionTests
         var service = new AlumnoService(db, Mapper());
         var info = await service.GetPermanentDeletionInfoAsync(alumno.Id);
         Assert.Equal(new[] { withGrade ? 1 : 0, 1, 1, 0, 0, 0 }, info!.Dependencias.Select(d => d.Cantidad));
-        await Assert.ThrowsAsync<DeletionConflictException>(() => new InscripcionService(db, Mapper()).DeleteAsync(inscripcion.Id));
         await Assert.ThrowsAsync<DeletionConflictException>(() => service.DeletePermanentlyAsync(alumno.Id));
+        var enrollmentService = new InscripcionService(db, Mapper());
+        if (withGrade)
+            await Assert.ThrowsAsync<DeletionConflictException>(() => enrollmentService.DeleteAsync(inscripcion.Id));
+        else
+            Assert.True(await enrollmentService.DeleteAsync(inscripcion.Id));
         Assert.All(db.ChangeTracker.Entries(), e => Assert.Equal(EntityState.Unchanged, e.State));
         Assert.Equal(withGrade ? 1 : 0, await db.Calificaciones.IgnoreQueryFilters().CountAsync());
-        Assert.Single(db.CursadasMaterias.IgnoreQueryFilters());
+        Assert.Equal(withGrade ? 1 : 0, await db.CursadasMaterias.IgnoreQueryFilters().CountAsync());
+        Assert.Single(db.Alumnos.IgnoreQueryFilters());
     }
 
     [Fact]
@@ -111,6 +116,57 @@ public sealed class AlumnoPermanentDeletionTests
         Assert.True(await new InscripcionService(db, Mapper()).DeleteAsync(inscripcion.Id));
         Assert.Single(db.Alumnos.IgnoreQueryFilters());
         Assert.Empty(db.Inscripciones.IgnoreQueryFilters());
+    }
+
+    [Fact]
+    public async Task WrongCourseWithAutomaticAttendancesCanBeDeletedWithoutChangingCorrectCourseOrGrades()
+    {
+        using var db = Db();
+        var alumno = new Alumno { Nombres = "Alumno", Apellidos = "Prueba" };
+        var wrongCourse = new Curso { CursoNombre = "2", Division = "F" };
+        var correctCourse = new Curso { CursoNombre = "2", Division = "H" };
+        var wrongSubject = new Materia { Nombre = "Historia", Curso = wrongCourse };
+        var correctSubject = new Materia { Nombre = "Historia", Curso = correctCourse };
+        db.AddRange(alumno, wrongSubject, correctSubject);
+        await db.SaveChangesAsync();
+        var service = new InscripcionService(db, Mapper());
+        var wrong = await service.CreateAsync(new CENS15_V2.Models.DTOs.InscripcionesDTOs.CreateInscripcionRequest {
+            AlumnoId = alumno.Id, CursoId = wrongCourse.Id, Anio = 2026 });
+        var correct = await service.CreateAsync(new CENS15_V2.Models.DTOs.InscripcionesDTOs.CreateInscripcionRequest {
+            AlumnoId = alumno.Id, CursoId = correctCourse.Id, Anio = 2026 });
+        Assert.Equal(2, await db.CursadasMaterias.CountAsync());
+        var correctAttendance = await db.CursadasMaterias.SingleAsync(c => c.InscripcionId == correct.Id);
+        var grade = new Calificacion { CursadaMateria = correctAttendance, C1Promedio = 8 };
+        db.Calificaciones.Add(grade);
+        await db.SaveChangesAsync();
+
+        Assert.True(await service.DeleteAsync(wrong.Id));
+        Assert.False(await service.DeleteAsync(wrong.Id));
+        Assert.Equal(correct.Id, (await db.Inscripciones.SingleAsync()).Id);
+        Assert.Equal(correctAttendance.Id, (await db.CursadasMaterias.SingleAsync()).Id);
+        Assert.Equal(8, (await db.Calificaciones.SingleAsync()).C1Promedio);
+        Assert.Single(db.Alumnos);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AnyRecordedGradeBlocksWholeEnrollmentWithoutRemovingOtherEmptyAttendances(bool withNumericGrade)
+    {
+        using var db = Db();
+        var enrollment = new Inscripcion { Alumno = new Alumno() };
+        var empty = new CursadaMateria { Inscripcion = enrollment };
+        var graded = new CursadaMateria { Inscripcion = enrollment,
+            Calificacion = new Calificacion { C1Promedio = withNumericGrade ? 7 : null } };
+        db.AddRange(empty, graded);
+        await db.SaveChangesAsync();
+        var error = await Assert.ThrowsAsync<DeletionConflictException>(() => new InscripcionService(db, Mapper()).DeleteAsync(enrollment.Id));
+        Assert.Contains("calificaciones registradas", error.Message);
+        Assert.All(db.ChangeTracker.Entries(), e => Assert.Equal(EntityState.Unchanged, e.State));
+        await db.SaveChangesAsync();
+        Assert.Single(db.Inscripciones);
+        Assert.Equal(2, await db.CursadasMaterias.CountAsync());
+        Assert.Single(db.Calificaciones);
     }
 
     [Theory]
@@ -139,7 +195,7 @@ public sealed class AlumnoPermanentDeletionTests
     {
         using var db = Db();
         var inscripcion = new Inscripcion { Alumno = new Alumno() };
-        db.Add(new CursadaMateria { Inscripcion = inscripcion });
+        db.Add(new CursadaMateria { Inscripcion = inscripcion, Calificacion = new Calificacion() });
         await db.SaveChangesAsync();
         var service = new AlumnoService(db, Mapper());
         var controller = new AlumnosController(service) { ControllerContext = new ControllerContext

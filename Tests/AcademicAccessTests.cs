@@ -105,7 +105,8 @@ public sealed class AcademicAccessTests
     [Fact]
     public void PreceptorGetsOnlyMinimumReadPoliciesEvenWithEveryLegacyGrant()
     {
-        var user = Principal(Guid.NewGuid(), " Preceptor ", ResponsibilityPolicies.All);
+        var user = Principal(Guid.NewGuid(), " Preceptor ", ResponsibilityPolicies.All
+            .Where(p => p != ResponsibilityPolicies.CalificacionesCalificarTodos).ToArray());
         string[] reads = [ResponsibilityPolicies.AlumnosConsultar, ResponsibilityPolicies.InscripcionesConsultar,
             ResponsibilityPolicies.CursosConsultar, ResponsibilityPolicies.MateriasConsultar,
             ResponsibilityPolicies.CursadasMateriasConsultar, ResponsibilityPolicies.AlumnoDocumentosConsultar,
